@@ -14,3 +14,5 @@ led-network.log
 # gebautes Binary (siehe README: selbst bauen)
 ugreen_leds_cli
 BUILD_INFO.txt
+# written by led-disk.sh
+schacht-belegung.txt

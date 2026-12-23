@@ -11,6 +11,7 @@
 
 I2C_BUS="${I2C_BUS:-0}"
 I2C_ADDR="0x3a"
+LED_LOCK="${LED_LOCK:-/run/ugreen-led.lock}"
 
 # LED-Indizes - iDX6011 non-Pro hat nur EINE Netzwerk-LED (Pro hat zwei),
 # dadurch verschiebt sich die Disk-Kette gegenueber der Pro-Variante um eins.
@@ -36,9 +37,17 @@ CMD_BREATH=0x05
 led_raw() {
     local idx=$1 cmd=$2 p1=${3:-0} p2=${4:-0} p3=${5:-0} p4=${6:-0}
     local sum=$(( 0xA0 + 0x01 + cmd + p1 + p2 + p3 + p4 ))
-    i2cset -y "$I2C_BUS" "$I2C_ADDR" "$idx" \
-        0xa0 0x01 0x00 0x00 "$cmd" "$p1" "$p2" "$p3" "$p4" \
-        $(( (sum >> 8) & 0xFF )) $(( sum & 0xFF )) s 2>/dev/null
+    # Sperre: led-network.sh (alle 2 s) und led-update.sh (Cron, alle 5 min)
+    # beschreiben denselben SMBus-Baustein. Ohne Sperre koennen sich zwei
+    # i2cset-Transaktionen ueberlagern; am 03.09.2026 ging so die Power-LED aus,
+    # weil ein led_off aus der Plattenschleife auf Index 0x00 landete.
+    # -w 5: lieber einen Schreibvorgang auslassen als den Daemon haengen lassen.
+    (
+        flock -w 5 9 || exit 0
+        i2cset -y "$I2C_BUS" "$I2C_ADDR" "$idx" \
+            0xa0 0x01 0x00 0x00 "$cmd" "$p1" "$p2" "$p3" "$p4" \
+            $(( (sum >> 8) & 0xFF )) $(( sum & 0xFF )) s 2>/dev/null
+    ) 9>"$LED_LOCK"
 }
 
 led_resolve() {

@@ -76,6 +76,23 @@ non-Pro only one. This shifts the **entire drive chain by one index**, and
 Anyone adopting the Pro mapping will wonder about a dark first drive LED and one
 that never responds. See [hardware.md](hardware.md) for the correct table.
 
+### Two scripts on the bus need a lock
+
+`led-network.sh` writes every two seconds, the cron job every five minutes, both to the
+same MCU. Without a lock two `i2cset` calls can overlap. In September this switched the
+power LED off: an "off" from the drive loop landed on index `0x00`. `led_raw` now takes a
+lock (`/run/ugreen-led.lock`). It skips a write after 5 s rather than block a daemon.
+
+### An empty bay and a dead drive look the same
+
+A drive that fails completely disappears from `lsblk`. A script that only asks "is there
+a drive?" then switches the LED off, exactly when it should warn. `led-disk.sh` writes
+down which partition UUIDs were in which bay. If the bay is empty and the pool still
+misses one of them, the LED blinks red.
+
+Hot spares are the opposite case: `zpool status` lists them as `AVAIL` without error
+counters, so a check for `ONLINE 0 0 0` reports a healthy drive as faulty.
+
 ### Blinking doesn't stop by itself
 
 The MCU keeps blinking autonomously until actively stopped. If you simply stop
@@ -167,6 +184,16 @@ GPU load, where the CPU sits well above 55 °C. But the threshold at which the
 firmware noticeably overrides appears to be higher than 55 °C, and in ordinary
 operation the daemon controls fan 1 unimpeded. Measuring the effect properly
 requires deliberate load rather than production data.
+
+### No GPU temperature means full speed
+
+In December the NVIDIA driver failed while the card sat at 89 °C. `nvidia-smi` returned
+nothing, the smoothing kept the last average, and the GPU fan went on running slowly.
+The daemon now counts missing values: after three rounds (15 s) it drops the average and
+runs fan 2 at full speed until a temperature comes back.
+
+Without an NVIDIA card fan 2 therefore always runs at full speed. Change `CURVE_GPU` /
+`gpu_temp()` if you use that header for something else.
 
 ### NVMe: only evaluate `Composite`
 

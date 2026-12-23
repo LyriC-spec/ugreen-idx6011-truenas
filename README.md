@@ -4,7 +4,12 @@ LED and fan control for the UGREEN iDX6011 **non-Pro** running TrueNAS SCALE.
 Both run entirely in userspace — **no kernel module required**, which keeps them
 independent of the TrueNAS version and safe across updates.
 
-Tested on TrueNAS SCALE 26.0.0-BETA.2 (kernel 6.18.23-production+truenas).
+First tested on TrueNAS SCALE 26.0.0-BETA.2, in daily use since August 2026.
+
+**Updated in December 2026:** drive LEDs now show activity, missing drives and hot spares
+(`led-disk.sh`), a bay can be marked to find a drive (`led-locate.sh`), LED writes are
+locked against each other, and fan 2 goes to full speed when the GPU temperature is
+missing. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Why custom scripts instead of the existing projects?**
 > The common solutions either don't fit this model or only cover half of it.
@@ -19,14 +24,14 @@ Tested on TrueNAS SCALE 26.0.0-BETA.2 (kernel 6.18.23-production+truenas).
 |---|---|
 | power | Blue = all pools ONLINE · Amber blinking = degraded/faulted |
 | network | Colour by link speed, blink rate by **actual throughput** |
-| disk1–6 | Green = drive present and healthy · Red blinking = ZFS errors · Off = empty bay |
+| disk1–6 | Green = in a pool and healthy (hot spares too) · Blue = present, but in no pool · Red = ZFS errors · Blink rate by throughput · Slow red blinking = drive missing · Yellow blinking = marked with `led-locate.sh` · Off = empty bay |
 
 **Fans** — the two headers are controlled **independently**:
 
 | Header | Driven by |
 |---|---|
 | Fan 1 (chassis) | highest demand across CPU, drives, and network controllers |
-| Fan 2 | GPU temperature (here: a dedicated fan for a Tesla T4) |
+| Fan 2 | GPU temperature (here: a dedicated fan for a Tesla T4); full speed if `nvidia-smi` returns no temperature |
 
 With smoothing to prevent speed hunting, and emergency thresholds that override
 everything else.
@@ -36,7 +41,9 @@ everything else.
 ```
 leds/
   ugreen-led-lib.sh   Library: colour, brightness, blinking via i2cset
-  led-update.sh       Power and drive LEDs (cron, every 5 min)
+  led-update.sh       Power LED (cron, every 5 min)
+  led-disk.sh         Drive LEDs with activity and fault display (daemon, 2s interval)
+  led-locate.sh       Marks a bay so you pull the right drive
   led-network.sh      Network LED with throughput display (daemon, 2s interval)
 fan/
   fan-control.py      Fan daemon with independent curves
@@ -64,6 +71,7 @@ under **System Settings → Advanced**:
 | Command | PREINIT | `modprobe i2c-i801 && modprobe i2c-dev` |
 | Command | POSTINIT | `/mnt/<pool>/scripts/leds_controller/led-update.sh` |
 | Command | POSTINIT | `setsid nohup /mnt/<pool>/scripts/leds_controller/led-network.sh > /dev/null 2>&1 < /dev/null &` |
+| Command | POSTINIT | `setsid nohup /mnt/<pool>/scripts/leds_controller/led-disk.sh > /dev/null 2>&1 < /dev/null &` |
 | Command | POSTINIT | `setsid nohup /mnt/<pool>/scripts/fancontrol/fan-control.py > /dev/null 2>&1 < /dev/null &` |
 
 Plus a cron job running as `root` every 5 minutes:
@@ -71,6 +79,21 @@ Plus a cron job running as `root` every 5 minutes:
 
 **Adjust the paths:** the scripts have `/mnt/nvme-tank/scripts/...` hardcoded
 near the top of each file.
+
+## Finding a drive
+
+```bash
+led-locate.sh sda        # marks the bay of sda, blinks yellow for 30 minutes
+led-locate.sh 3 60       # marks bay 3 for 60 minutes
+led-locate.sh status     # lists marked bays with device and serial number
+led-locate.sh off        # clears all marks (off 3: only bay 3)
+```
+
+`led-disk.sh` must be running, it reads the marks every two seconds. It also remembers
+which drive was in which bay (`schacht-belegung.txt` next to the script). So when a drive
+drops out completely, the LED of its bay blinks red instead of just going dark.
+
+The bay mapping is in `hctl_map` in both scripts; see [docs/hardware.md](docs/hardware.md).
 
 ## Tuning
 

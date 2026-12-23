@@ -32,6 +32,7 @@ CURVE_GPU  = [(45, 50), (55, 85), (65, 130), (72, 165), (78, 198)]
 CURVE_NET  = [(58, 45), (68, 75), (78, 115), (88, 160), (95, 198)]
 
 EMERG_CPU, EMERG_DISK, EMERG_GPU, EMERG_NET = 88, 62, 82, 100
+GPU_FEHLT_MAX = 3          # Runden ohne GPU-Temperatur bis Vollast (3 x 5 s)
 
 DATA, CMD         = 0x62, 0x66
 EC_READ, EC_WRITE = 0x80, 0x81
@@ -189,10 +190,24 @@ def main():
              INTERVAL, SMOOTH_N, HYST)
     sm = {k: Smoother(SMOOTH_N) for k in ("cpu", "disk", "net", "gpu")}
     duty1 = duty2 = None
+    gpu_fehlt = 0
 
     while True:
         raw = {"cpu": cpu_temp(), "disk": disk_temp(),
                "net": net_temp(), "gpu": gpu_temp()}
+        # 16.12.2026: Liefert nvidia-smi keine Temperatur (Treiberausfall 15./16.12.2026, Karte hing
+        # bei 89 C), hielt der Glaetter den letzten Mittelwert und der T4-Luefter lief langsam weiter.
+        # Jetzt: nach GPU_FEHLT_MAX Runden ohne Wert Luefter 2 auf Vollast und Mittelwert verwerfen.
+        if raw["gpu"] < 0:
+            gpu_fehlt += 1
+            if gpu_fehlt >= GPU_FEHLT_MAX:
+                sm["gpu"].buf.clear()
+                if gpu_fehlt == GPU_FEHLT_MAX or gpu_fehlt % 120 == 0:
+                    log.warning("GPU-Temperatur fehlt seit %s Runden -> T4-Luefter Vollast", gpu_fehlt)
+        else:
+            if gpu_fehlt >= GPU_FEHLT_MAX:
+                log.warning("GPU-Temperatur wieder da (%s C) nach %s Runden", raw["gpu"], gpu_fehlt)
+            gpu_fehlt = 0
         avg = {k: sm[k].add(v) for k, v in raw.items()}
 
         def demand(points, key):
@@ -208,6 +223,8 @@ def main():
 
         d2 = demand(CURVE_GPU, "gpu")
         t2 = clamp(d2) if d2 is not None else SPEED_MAX
+        if gpu_fehlt >= GPU_FEHLT_MAX:
+            t2 = SPEED_MAX
 
         emerg = []
         if raw["cpu"]  >= EMERG_CPU:  emerg.append("CPU " + str(raw["cpu"]) + "C")
